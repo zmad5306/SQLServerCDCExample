@@ -1,0 +1,166 @@
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2025-CU4-GDR1-ubuntu-24.04
+    platform: linux/amd64
+    container_name: cdc-sqlserver
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "${SQLSERVER_PASSWORD:-Change_this_password_123!}"
+      MSSQL_PID: Developer
+      MSSQL_AGENT_ENABLED: "true"
+    ports:
+      - "1433:1433"
+    volumes:
+      - sqlserver-data:/var/opt/mssql
+
+  sqlserver-init:
+    image: mcr.microsoft.com/mssql-tools:latest
+    platform: linux/amd64
+    container_name: cdc-sqlserver-init
+    depends_on:
+      sqlserver:
+        condition: service_started
+    environment:
+      SQLSERVER_PASSWORD: "${SQLSERVER_PASSWORD:-Change_this_password_123!}"
+    volumes:
+      - ./sql:/sql:ro
+    command:
+      - /bin/bash
+      - -lc
+      - |
+        SQLCMD=/opt/mssql-tools18/bin/sqlcmd
+        if [ ! -x "$$SQLCMD" ]; then SQLCMD=/opt/mssql-tools/bin/sqlcmd; fi
+
+        until "$$SQLCMD" -S sqlserver -U sa -P "$$SQLSERVER_PASSWORD" -C -Q "SELECT 1" >/dev/null 2>&1; do
+          echo "Waiting for SQL Server..."
+          sleep 5
+        done
+
+        "$$SQLCMD" -S sqlserver -U sa -P "$$SQLSERVER_PASSWORD" -C -i /sql/01-init-cdc.sql
+    restart: "no"
+
+  kafka:
+    image: apache/kafka:3.7.2
+    container_name: cdc-kafka
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    ports:
+      - "29092:29092"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - kafka-data:/tmp/kraft-combined-logs
+
+  connect:
+    image: quay.io/debezium/connect:2.7
+    container_name: cdc-debezium-connect
+    depends_on:
+      kafka:
+        condition: service_healthy
+      sqlserver-init:
+        condition: service_completed_successfully
+    environment:
+      BOOTSTRAP_SERVERS: kafka:9092
+      GROUP_ID: debezium-connect
+      CONFIG_STORAGE_TOPIC: debezium_connect_configs
+      OFFSET_STORAGE_TOPIC: debezium_connect_offsets
+      STATUS_STORAGE_TOPIC: debezium_connect_statuses
+      KEY_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      VALUE_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      KEY_CONVERTER_SCHEMAS_ENABLE: "false"
+      VALUE_CONVERTER_SCHEMAS_ENABLE: "false"
+      CONNECT_KEY_CONVERTER_SCHEMAS_ENABLE: "false"
+      CONNECT_VALUE_CONVERTER_SCHEMAS_ENABLE: "false"
+    ports:
+      - "8083:8083"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8083/connectors >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  register-connector:
+    image: curlimages/curl:8.10.1
+    container_name: cdc-register-connector
+    depends_on:
+      connect:
+        condition: service_healthy
+    volumes:
+      - ./debezium:/debezium:ro
+    command:
+      - sh
+      - -c
+      - |
+        curl -fsS -X PUT http://connect:8083/connectors/sqlserver-customers/config \
+          -H 'Content-Type: application/json' \
+          --data @/debezium/sqlserver-customers-connector.json
+    restart: "no"
+
+  scd-consumer:
+    build:
+      context: ./consumer
+    container_name: cdc-scd-consumer
+    depends_on:
+      register-connector:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_TOPIC: cdc-demo.cdc_demo.Sales.Customers
+      KAFKA_GROUP_ID: scd-consumer
+      SCD_SQLSERVER_CONNECTION_STRING: Server=sqlserver,1433;Database=warehouse;User Id=sa;Password=${SQLSERVER_PASSWORD:-Change_this_password_123!};Encrypt=False;TrustServerCertificate=True
+
+  cdc-workload:
+    image: mcr.microsoft.com/mssql-tools:latest
+    platform: linux/amd64
+    container_name: cdc-workload
+    depends_on:
+      register-connector:
+        condition: service_completed_successfully
+    environment:
+      SQLSERVER_PASSWORD: "${SQLSERVER_PASSWORD:-Change_this_password_123!}"
+    volumes:
+      - ./sql:/sql:ro
+    command:
+      - /bin/bash
+      - -lc
+      - |
+        SQLCMD=/opt/mssql-tools18/bin/sqlcmd
+        if [ ! -x "$$SQLCMD" ]; then SQLCMD=/opt/mssql-tools/bin/sqlcmd; fi
+
+        "$$SQLCMD" -S sqlserver -U sa -P "$$SQLSERVER_PASSWORD" -C -i /sql/03-generate-workload.sql
+    restart: unless-stopped
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: cdc-kafka-ui
+    depends_on:
+      kafka:
+        condition: service_healthy
+      connect:
+        condition: service_healthy
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      KAFKA_CLUSTERS_0_KAFKACONNECT_0_NAME: debezium
+      KAFKA_CLUSTERS_0_KAFKACONNECT_0_ADDRESS: http://connect:8083
+    ports:
+      - "8080:8080"
+
+volumes:
+  sqlserver-data:
+  kafka-data:

@@ -1,0 +1,19 @@
+{
+  "connector.class": "io.debezium.connector.sqlserver.SqlServerConnector",
+  "tasks.max": "1",
+  "database.hostname": "sqlserver",
+  "database.port": "1433",
+  "database.user": "sa",
+  "database.password": "Change_this_password_123!",
+  "database.encrypt": "false",
+  "database.names": "cdc_demo",
+  "topic.prefix": "cdc-demo",
+  "table.include.list": "Sales.Customers",
+  "schema.history.internal.kafka.bootstrap.servers": "kafka:9092",
+  "schema.history.internal.kafka.topic": "schemahistory.cdc-demo",
+  "snapshot.mode": "initial",
+  "include.schema.changes": "false",
+  "tombstones.on.delete": "false",
+  "decimal.handling.mode": "string",
+  "time.precision.mode": "connect"
+}

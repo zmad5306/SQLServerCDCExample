@@ -1,0 +1,12 @@
+**/bin/
+**/obj/
+.dockerignore
+.git/
+.gitignore
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.log
+Dockerfile

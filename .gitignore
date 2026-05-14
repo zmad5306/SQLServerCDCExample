@@ -1,0 +1,51 @@
+# .NET
+**/bin/
+**/obj/
+TestResults/
+*.nupkg
+*.snupkg
+*.coverage
+*.coveragexml
+
+# IDEs and editors
+.vs/
+.idea/
+.vscode/
+*.code-workspace
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+*.local
+*.secret
+*.secrets
+
+# Logs and diagnostics
+*.log
+logs/
+
+# Local database and broker data if someone bind-mounts instead of using named volumes
+*.mdf
+*.ldf
+*.ndf
+*.bak
+*.trn
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+data/
+kafka-data/
+sqlserver-data/
+scd-data/
+
+# Docker override files for local experiments
+docker-compose.override.yml
